@@ -26,6 +26,7 @@ const songSchema = new mongoose.Schema({
   artist: String,
   album: String,
   genre: String,
+  language: String,
   cover: String,
   audioUrl: String,
   youtubeId: { type: String, index: true },
@@ -35,6 +36,8 @@ const songSchema = new mongoose.Schema({
 const userSchema = new mongoose.Schema({ name:String, email:{type:String,unique:true}, password:String, favorites:[String], playlists:[{name:String, description:String, songs:[String], isPublic:{type:Boolean,default:false}}] }, {timestamps:true});
 const Song = mongoose.model('Song', songSchema);
 const User = mongoose.model('User', userSchema);
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const demoSongs = [
  { _id:'demo-1', title:'Midnight City', artist:'M83', album:'Hurry Up, We\'re Dreaming', genre:'Electronic', cover:'https://images.unsplash.com/photo-1519608487953-e999c86e7455?w=600', audioUrl:'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3', source:'audio', plays:9821 },
@@ -327,7 +330,7 @@ app.post('/api/songs/youtube', async (req, res) => {
     const youtubeId = extractYoutubeId(req.body.youtubeId || req.body.url || '');
     if (!youtubeId) return res.status(400).json({ message: 'Valid YouTube video URL or 11-character ID is required' });
 
-    let { title, artist, album = 'YouTube Music', genre = 'Tamil', cover } = req.body;
+    let { title, artist, album = 'YouTube Music', genre = 'Tamil', language, cover } = req.body;
     if (!title || !artist || !cover) {
       try {
         const oembedRes = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${youtubeId}`)}&format=json`);
@@ -347,6 +350,7 @@ app.post('/api/songs/youtube', async (req, res) => {
       artist: (artist || 'YouTube Artist').trim(),
       album: String(album).trim(),
       genre: String(genre).trim(),
+      language: language ? String(language).trim() : undefined,
       cover: cover || `https://i.ytimg.com/vi/${youtubeId}/hqdefault.jpg`
     };
 
@@ -367,8 +371,52 @@ app.post('/api/songs/youtube', async (req, res) => {
   }
 });
 
-app.post('/api/auth/register', async (req,res)=>{ try { const {name,email,password}=req.body; if(!name||!email||!password||password.length<6) return res.status(400).json({message:'Name, valid email and password (6+ characters) are required'}); const normalized=email.toLowerCase(); let user; if(mongoose.connection.readyState===1){ if(await User.findOne({email:normalized})) return res.status(409).json({message:'Email already registered'}); user=await User.create({name,email:normalized,password:await bcrypt.hash(password,10)}); } else { if([...demoUsers.values()].some(u=>u.email===normalized)) return res.status(409).json({message:'Email already registered'}); user={id:`local-${Date.now()}`,name,email:normalized,password:await bcrypt.hash(password,10),favorites:[],playlists:[]}; demoUsers.set(user.id,user); } res.status(201).json({token:tokenFor(user),user:{id:user._id||user.id,name:user.name,email:user.email,favorites:user.favorites,playlists:user.playlists},storage:mongoose.connection.readyState===1?'mongodb':'temporary-memory'}); } catch(e){res.status(500).json({message:e.message});} });
-app.post('/api/auth/login', async (req,res)=>{ const email=(req.body.email||'').toLowerCase(); let user=mongoose.connection.readyState===1?await User.findOne({email}):[...demoUsers.values()].find(u=>u.email===email); if(!user||!(await bcrypt.compare(req.body.password||'',user.password))) return res.status(401).json({message:'Incorrect email or password'}); res.json({token:tokenFor(user),user:{id:user._id||user.id,name:user.name,email:user.email,favorites:user.favorites,playlists:user.playlists}}); });
+app.post('/api/auth/register', async (req,res)=>{
+  try {
+    const rawName = String(req.body?.name || '').trim();
+    const rawEmail = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    if (!rawName || rawName.length < 2) return res.status(400).json({ message: 'Name must be at least 2 characters' });
+    if (!EMAIL_RE.test(rawEmail)) return res.status(400).json({ message: 'Please enter a valid email address' });
+    if (password.length < 6) return res.status(400).json({ message: 'Password must be at least 6 characters' });
+
+    let user;
+    if (mongoose.connection.readyState === 1) {
+      if (await User.findOne({ email: rawEmail })) return res.status(409).json({ message: 'Email already registered' });
+      user = await User.create({ name: rawName, email: rawEmail, password: await bcrypt.hash(password, 10) });
+    } else {
+      if ([...demoUsers.values()].some(u => u.email === rawEmail)) return res.status(409).json({ message: 'Email already registered' });
+      user = { id: `local-${Date.now()}`, name: rawName, email: rawEmail, password: await bcrypt.hash(password, 10), favorites: [], playlists: [] };
+      demoUsers.set(user.id, user);
+    }
+    res.status(201).json({
+      token: tokenFor(user),
+      user: { id: user._id || user.id, name: user.name, email: user.email, favorites: user.favorites, playlists: user.playlists },
+      storage: mongoose.connection.readyState === 1 ? 'mongodb' : 'temporary-memory'
+    });
+  } catch (e) {
+    if (e?.code === 11000) return res.status(409).json({ message: 'Email already registered' });
+    res.status(500).json({ message: e.message });
+  }
+});
+
+app.post('/api/auth/login', async (req,res)=>{
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    if (!EMAIL_RE.test(email) || !password) return res.status(400).json({ message: 'Valid email and password are required' });
+
+    const user = mongoose.connection.readyState === 1 ? await User.findOne({ email }) : [...demoUsers.values()].find(u => u.email === email);
+    if (!user || !(await bcrypt.compare(password, user.password))) return res.status(401).json({ message: 'Incorrect email or password' });
+    res.json({
+      token: tokenFor(user),
+      user: { id: user._id || user.id, name: user.name, email: user.email, favorites: user.favorites, playlists: user.playlists },
+      storage: mongoose.connection.readyState === 1 ? 'mongodb' : 'temporary-memory'
+    });
+  } catch (e) {
+    res.status(500).json({ message: e.message });
+  }
+});
 app.get('/api/songs', async (req,res)=>{ const q=(req.query.q||'').toLowerCase(); const songs=mongoose.connection.readyState===1?await Song.find():demoSongs; res.json(songs.filter(s=>[s.title,s.artist,s.album,s.genre].some(v=>(v||'').toLowerCase().includes(q))).sort((a,b)=>b.plays-a.plays)); });
 app.get('/api/songs/trending', async (_,res)=>res.json(await getTrendingSongs()));
 app.post('/api/songs/:id/play', async (req,res)=>{ let song; if(mongoose.connection.readyState===1){ if(mongoose.isValidObjectId(req.params.id)) song=await Song.findByIdAndUpdate(req.params.id,{$inc:{plays:1}},{new:true}); } else { song=demoSongs.find(s=>s._id===req.params.id); if(song) song.plays++; } if(!song) return res.status(404).json({message:'Song not found'}); io.emit('trending:update', await getTrendingSongs()); res.json(song); });

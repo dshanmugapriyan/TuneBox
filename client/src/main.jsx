@@ -277,7 +277,7 @@ function App() {
 
   useEffect(() => {
     api('/songs').then(d => {
-      if (Array.isArray(d) && d.length) setSongs(d);
+      if (Array.isArray(d) && d.length) setSongs(dedupeTracks([d, fallback]));
     }).catch(() => {});
     api('/songs/trending').then(d => {
       if (Array.isArray(d) && d.length) setTrending(d);
@@ -311,6 +311,7 @@ function App() {
         artist: song.artist,
         album: song.album,
         genre: song.genre || 'Tamil',
+        language: song.language || detectLanguage(song),
         cover: song.cover
       })
     });
@@ -517,12 +518,29 @@ function App() {
   const authenticate = async e => {
     e.preventDefault();
     setError('');
+    const name = authForm.name.trim();
+    const email = authForm.email.trim().toLowerCase();
+    const password = authForm.password;
+    if (authMode === 'register' && name.length < 2) {
+      setError('Name must be at least 2 characters');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setError('Please enter a valid email address');
+      return;
+    }
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters');
+      return;
+    }
     try {
-      const d = await api(`/auth/${authMode}`, { method: 'POST', body: JSON.stringify(authForm) });
+      const payload = authMode === 'register' ? { name, email, password } : { email, password };
+      const d = await api(`/auth/${authMode}`, { method: 'POST', body: JSON.stringify(payload) });
       localStorage.setItem('tb-token', d.token);
       setUser(d.user);
       setFavorites(d.user.favorites || []);
       setPlaylists(d.user.playlists || []);
+      setAuthForm({ name: '', email: '', password: '' });
       setAuthOpen(false);
       notify(`Welcome${d.user.name ? ', ' + d.user.name : ''}!`);
     } catch (e) {
@@ -535,8 +553,12 @@ function App() {
       setAuthOpen(true);
       return;
     }
+    if (!playlistName.trim()) {
+      notify('Playlist name is required');
+      return;
+    }
     try {
-      const d = await api('/me/playlists', { method: 'POST', body: JSON.stringify({ name: playlistName }) });
+      const d = await api('/me/playlists', { method: 'POST', body: JSON.stringify({ name: playlistName.trim() }) });
       setPlaylists(d.playlists);
       setPlaylistName('');
       setShowCreate(false);
